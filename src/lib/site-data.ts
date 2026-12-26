@@ -1,3 +1,4 @@
+import { cachedFetch } from './cache';
 import { csvDb } from './db';
 import { getDriveTeamPhotoMap, matchDriveTeamPhoto } from './drive-team-photos';
 import { normalizeImageUrl } from './game-media';
@@ -58,43 +59,61 @@ const FALLBACK_SETTINGS: SiteSettingsMap = {
 };
 
 export async function getSiteSettings(): Promise<SiteSettingsMap> {
-  try {
-    const rows = await csvDb.settings.listAll();
-    const map = { ...FALLBACK_SETTINGS } as Record<string, string>;
-    for (const row of rows) {
-      map[row.key] = row.value;
-    }
-    return map as unknown as SiteSettingsMap;
-  } catch {
-    return FALLBACK_SETTINGS;
-  }
+  return cachedFetch(
+    'site:settings',
+    async () => {
+      try {
+        const rows = await csvDb.settings.listAll();
+        const map = { ...FALLBACK_SETTINGS } as Record<string, string>;
+        for (const row of rows) {
+          map[row.key] = row.value;
+        }
+        return map as unknown as SiteSettingsMap;
+      } catch {
+        return FALLBACK_SETTINGS;
+      }
+    },
+    { ttlSeconds: 60, staleSeconds: 300 }
+  );
 }
 
 export async function getActiveGames() {
-  try {
-    const [games, registrations] = await Promise.all([
-      csvDb.games.listActive(),
-      csvDb.registrations.listAll(),
-    ]);
-    const counts = new Map<string, number>();
-    for (const r of registrations) {
-      counts.set(r.gameId, (counts.get(r.gameId) ?? 0) + 1);
-    }
-    return games.map((g) => ({
-      ...g,
-      _count: { registrations: counts.get(g.id) ?? 0 },
-    }));
-  } catch {
-    return [];
-  }
+  return cachedFetch(
+    'site:active_games',
+    async () => {
+      try {
+        const [games, registrations] = await Promise.all([
+          csvDb.games.listActive(),
+          csvDb.registrations.listAll(),
+        ]);
+        const counts = new Map<string, number>();
+        for (const r of registrations) {
+          counts.set(r.gameId, (counts.get(r.gameId) ?? 0) + 1);
+        }
+        return games.map((g) => ({
+          ...g,
+          _count: { registrations: counts.get(g.id) ?? 0 },
+        }));
+      } catch {
+        return [];
+      }
+    },
+    { ttlSeconds: 45, staleSeconds: 240 }
+  );
 }
 
 export async function getActiveSponsors() {
-  try {
-    return await csvDb.sponsors.listActive();
-  } catch {
-    return [];
-  }
+  return cachedFetch(
+    'site:active_sponsors',
+    async () => {
+      try {
+        return await csvDb.sponsors.listActive();
+      } catch {
+        return [];
+      }
+    },
+    { ttlSeconds: 120, staleSeconds: 600 }
+  );
 }
 
 function splitFieldValues(raw: string | null | undefined, count: number): Array<string | null> {
@@ -150,28 +169,34 @@ function splitAndEnrichOrganizers(
 }
 
 export async function getOrganizersByWing() {
-  try {
-    const [raw, driveMap] = await Promise.all([
-      csvDb.organizers.listActive(),
-      getDriveTeamPhotoMap(),
-    ]);
-    const all = splitAndEnrichOrganizers(raw, driveMap);
-    return {
-      general: all.filter((o) => o.wing === Wing.GENERAL),
-      finance: all.filter((o) => o.wing === Wing.FINANCE),
-      games: all.filter((o) => o.wing === Wing.GAMES),
-      cultural: all.filter((o) => o.wing === Wing.CULTURAL),
-      classReps: all.filter((o) => o.wing === Wing.CLASS_REP),
-      developers: all.filter((o) => o.wing === Wing.DEVELOPER),
-    };
-  } catch {
-    return {
-      general: [],
-      finance: [],
-      games: [],
-      cultural: [],
-      classReps: [],
-      developers: [],
-    };
-  }
+  return cachedFetch(
+    'site:organizers_by_wing',
+    async () => {
+      try {
+        const [raw, driveMap] = await Promise.all([
+          csvDb.organizers.listActive(),
+          getDriveTeamPhotoMap(),
+        ]);
+        const all = splitAndEnrichOrganizers(raw, driveMap);
+        return {
+          general: all.filter((o) => o.wing === Wing.GENERAL),
+          finance: all.filter((o) => o.wing === Wing.FINANCE),
+          games: all.filter((o) => o.wing === Wing.GAMES),
+          cultural: all.filter((o) => o.wing === Wing.CULTURAL),
+          classReps: all.filter((o) => o.wing === Wing.CLASS_REP),
+          developers: all.filter((o) => o.wing === Wing.DEVELOPER),
+        };
+      } catch {
+        return {
+          general: [],
+          finance: [],
+          games: [],
+          cultural: [],
+          classReps: [],
+          developers: [],
+        };
+      }
+    },
+    { ttlSeconds: 120, staleSeconds: 600 }
+  );
 }

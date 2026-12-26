@@ -1,3 +1,5 @@
+import { cachedFetch } from './cache';
+
 export const DEFAULT_GALLERY_DRIVE_FOLDER_ID = '1JVVoPNFaGHBVbNRnj-AQpT05Fry3dDGc';
 
 export interface DriveGalleryPhoto {
@@ -11,15 +13,7 @@ export interface DriveGalleryPhoto {
 }
 
 const IMAGE_FILE_RE = /\.(jpe?g|png|webp|avif|gif)$/i;
-const CACHE_TTL_MS = 60_000;
-
-interface CacheEntry {
-  expiresAt: number;
-  items: DriveGalleryPhoto[];
-}
-
-const folderCache = new Map<string, CacheEntry>();
-const inFlightRequests = new Map<string, Promise<DriveGalleryPhoto[]>>();
+const lastKnownGood = new Map<string, DriveGalleryPhoto[]>();
 
 export function extractDriveFolderId(rawValue: string | undefined, fallbackId: string): string {
   const value = (rawValue || '').trim();
@@ -131,33 +125,17 @@ export async function getDriveGalleryPhotos(
     ? extractDriveFolderId(explicitFolderId, DEFAULT_GALLERY_DRIVE_FOLDER_ID)
     : getGalleryDriveFolderId();
 
-  const now = Date.now();
-  const cached = folderCache.get(folderId);
-  if (cached && cached.expiresAt > now) {
-    return cached.items;
-  }
-
-  const existingRequest = inFlightRequests.get(folderId);
-  if (existingRequest) {
-    return existingRequest;
-  }
-
-  const requestPromise = (async () => {
-    const items = await fetchDriveGalleryFolder(folderId);
-    if (items.length > 0) {
-      folderCache.set(folderId, {
-        expiresAt: Date.now() + CACHE_TTL_MS,
-        items,
-      });
-      return items;
-    }
-
-    // Fall back to stale cached photos if a transient Drive timeout occurs.
-    return cached?.items ?? [];
-  })().finally(() => {
-    inFlightRequests.delete(folderId);
-  });
-
-  inFlightRequests.set(folderId, requestPromise);
-  return requestPromise;
+  return cachedFetch(
+    `drive:gallery:${folderId}`,
+    async () => {
+      const items = await fetchDriveGalleryFolder(folderId);
+      if (items.length > 0) {
+        lastKnownGood.set(folderId, items);
+        return items;
+      }
+      // Fall back to last known photos if a transient Drive timeout occurs.
+      return lastKnownGood.get(folderId) ?? [];
+    },
+    { ttlSeconds: 120, staleSeconds: 600 }
+  );
 }

@@ -529,8 +529,9 @@ export function DoomsdayPendulumWatch({
     });
 
     const restPivotY = 3.6;
+    const introDropOffset = 5.0;
     const pivot = new THREE.Group();
-    pivot.position.set(0, introDropPhysics && !reducedMotion ? 9.6 : restPivotY, 0);
+    pivot.position.set(0, introDropPhysics && !reducedMotion ? restPivotY + introDropOffset : restPivotY, 0);
     scene.add(pivot);
 
     const linkGeo = new THREE.TorusGeometry(0.11, 0.028, 8, 16);
@@ -677,6 +678,8 @@ export function DoomsdayPendulumWatch({
 
     const clock = new THREE.Clock();
     let exitStartElapsed: number | null = null;
+    let firstFrameRendered = false;
+    let dropStartPerfMs: number | null = null;
     let signaledReady = false;
     let rafId = 0;
 
@@ -696,17 +699,40 @@ export function DoomsdayPendulumWatch({
             if (exitStartElapsed === null) exitStartElapsed = elapsed;
             const fallT = elapsed - exitStartElapsed;
             pivot.position.y = restPivotY - 28 * fallT * fallT;
+          } else if (!firstFrameRendered) {
+            // Keep watch poised just above the top edge during shader warm-up frame
+            pivot.position.y = restPivotY + introDropOffset;
+            pivot.rotation.z = 0;
           } else {
-            // Drop from upper edge (y=9.6) onto restPivotY (3.6) with 1-2 damped chain rebounds
-            pivot.position.y =
-              restPivotY + 6.0 * Math.exp(-3.4 * elapsed) * Math.cos(9.4 * elapsed);
+            if (dropStartPerfMs === null) {
+              dropStartPerfMs = performance.now();
+            }
+            const dropT = Math.max(0, (performance.now() - dropStartPerfMs) / 1000);
+            const fallDuration = 0.62;
+            if (dropT < fallDuration) {
+              // Gravity drop from the top edge down to rest position
+              const u = dropT / fallDuration;
+              const eased = u * u;
+              pivot.position.y = restPivotY + introDropOffset * (1 - eased);
+              // Subtle forward pitch & gentle twist while falling
+              watch.rotation.x = 0.22 * (1 - eased);
+              pivot.rotation.z = Math.sin(dropT * 3.0) * 0.06;
+            } else {
+              // Flexible chain catch dip and soft damped rebounds around restPivotY
+              const reboundT = dropT - fallDuration;
+              const bounceDecay = Math.exp(-2.3 * reboundT);
+              pivot.position.y = restPivotY - 0.95 * bounceDecay * Math.sin(7.2 * reboundT);
+              // Soft follow-through tilt as the heavy watch catches its weight
+              watch.rotation.x = -0.14 * bounceDecay * Math.cos(6.4 * reboundT);
+              // Smoothly blend into a natural, lively pendulum sway
+              const swingAmp = Math.min(1, reboundT / 0.8) * 0.16;
+              pivot.rotation.z = Math.sin(dropT * 1.45) * swingAmp;
+            }
           }
-          // Begin swinging naturally while rebounding
-          const swingAmp = Math.min(1, elapsed / 0.55) * 0.16;
-          pivot.rotation.z = Math.sin(elapsed * 1.45) * swingAmp;
         } else {
           pivot.position.y = restPivotY;
           pivot.rotation.z = Math.sin(elapsed * 1.18) * 0.14;
+          watch.rotation.x = Math.sin(elapsed * 0.72) * 0.04;
         }
       }
 
@@ -714,7 +740,11 @@ export function DoomsdayPendulumWatch({
         spinY += spinVel;
         spinVel *= 0.94;
       }
-      watch.rotation.y = spinY;
+      const idleTwist =
+        introDropPhysics && !reducedMotion && firstFrameRendered && dropStartPerfMs !== null
+          ? Math.sin(((performance.now() - dropStartPerfMs) / 1000) * 0.95) * 0.18
+          : 0;
+      watch.rotation.y = spinY + idleTwist;
 
       const now = new Date();
       const s = now.getSeconds() + now.getMilliseconds() / 1000;
@@ -728,6 +758,7 @@ export function DoomsdayPendulumWatch({
       subBot.rotation.z = -(s / 60) * Math.PI * 2;
 
       renderer.render(scene, camera);
+      firstFrameRendered = true;
     };
     animate();
 
